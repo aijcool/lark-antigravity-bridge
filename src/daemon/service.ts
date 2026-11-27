@@ -8,7 +8,12 @@ import { defaultDaemonLogPaths, homeDir, LAUNCHD_LABEL, logsDir } from "../paths
 
 export function cliEntryPath(): string {
   const here = dirname(fileURLToPath(import.meta.url));
-  return join(here, "cli.js");
+  // This file compiles to dist/daemon/service.js; the CLI entry is dist/cli.js.
+  const candidates = [join(here, "..", "cli.js"), join(here, "cli.js")];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return candidates[0];
 }
 
 export function plistPath(): string {
