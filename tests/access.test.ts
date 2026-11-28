@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { decideAccess } from "../src/bot/access.ts";
+import { decideAccess, withResolvedOwner } from "../src/bot/access.ts";
 import type { AccessConfig } from "../src/config.ts";
 
 const access: AccessConfig = {
@@ -48,5 +48,31 @@ describe("decideAccess", () => {
     // Current policy: requireMention applies to non-privileged first... actually code checks requireMention before privileged for groups.
     // Re-read: if requireMention && !mentioned && !privileged -> silent. So admins can talk without @.
     assert.equal(silent.allow, true);
+  });
+});
+
+describe("withResolvedOwner", () => {
+  it("does not auto-allow the app owner before the first successful refresh", () => {
+    const effective = withResolvedOwner(access, { botOwnerId: "ou_app_creator", ownerRefreshState: "unknown" });
+    const d = decideAccess({ senderOpenId: "ou_app_creator", chatId: "oc_dm", chatType: "p2p", mentionedBot: false }, effective);
+    assert.deepEqual(d, { allow: false, reason: "silent" });
+  });
+
+  it("lets the resolved app owner DM without being on allowedUsers", () => {
+    const effective = withResolvedOwner(access, { botOwnerId: "ou_app_creator", ownerRefreshState: "ok" });
+    const d = decideAccess({ senderOpenId: "ou_app_creator", chatId: "oc_dm", chatType: "p2p", mentionedBot: false }, effective);
+    assert.equal(d.allow, true);
+  });
+
+  it("keeps the last known app owner if a later refresh fails", () => {
+    const effective = withResolvedOwner(access, { botOwnerId: "ou_app_creator", ownerRefreshState: "failed" });
+    const d = decideAccess({ senderOpenId: "ou_app_creator", chatId: "oc_dm", chatType: "p2p", mentionedBot: false }, effective);
+    assert.equal(d.allow, true);
+  });
+
+  it("does not auto-allow when a failed refresh never got an owner id", () => {
+    const effective = withResolvedOwner(access, { ownerRefreshState: "failed" });
+    const d = decideAccess({ senderOpenId: "ou_app_creator", chatId: "oc_dm", chatType: "p2p", mentionedBot: false }, effective);
+    assert.deepEqual(d, { allow: false, reason: "silent" });
   });
 });

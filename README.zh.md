@@ -81,7 +81,7 @@ lark-antigravity-bridge start | stop | restart | status | unregister
 | `/stop` | 停止正在运行的 `agy` 进程 |
 | `/invite group` | 允许当前群使用（仅管理员 / 所有者） |
 
-私聊不需要 @。群默认需要 @机器人。访问名单与从 `lark-channel-bridge` 导入的 `allowedUsers`、`allowedChats`、`admins` 一致。
+私聊不需要 @。群默认需要 @机器人。访问名单与从 `lark-channel-bridge` 导入的 `allowedUsers`、`allowedChats`、`admins` 一致。启动时会向飞书查询当前应用的创建者并自动放行，不必把自己写进 `allowedUsers`；这份身份只保留在内存里，不写入配置。
 
 ## Agent 调用方式
 

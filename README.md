@@ -83,7 +83,7 @@ lark-antigravity-bridge start | stop | restart | status | unregister
 | `/stop` | Stop the in-flight `agy` process |
 | `/invite group` | Allow the current group (admins / owners only) |
 
-DMs do not need an @ mention. Groups require `@bot` by default, matching the access lists imported from `lark-channel-bridge` (`allowedUsers`, `allowedChats`, `admins`).
+DMs do not need an @ mention. Groups require `@bot` by default, matching the access lists imported from `lark-channel-bridge` (`allowedUsers`, `allowedChats`, `admins`). On startup the bridge also looks up the current Feishu/Lark app owner and automatically allows them, so you do not need to add yourself to `allowedUsers`. That owner id is kept in memory only and is not written to the config file.
 
 ## How the agent is invoked
 

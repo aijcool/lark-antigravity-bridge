@@ -7,7 +7,7 @@ import { saveConfig } from "../config.js";
 import { log } from "../logger.js";
 import { resolveAgyBin, runAgy, type AgyRun } from "../agent/agy.js";
 import { loadSessions, saveSessions, sessionKey, type SessionMap, type SessionState } from "../session/store.js";
-import { decideAccess, GROUP_NOT_INVITED_TEXT, isPrivileged, type ChatType } from "./access.js";
+import { decideAccess, GROUP_NOT_INVITED_TEXT, isPrivileged, withResolvedOwner, type ChatType, type OwnerControls } from "./access.js";
 import { parseSlashCommand } from "./commands.js";
 import { formatStatus, HELP_TEXT, mentionedBot, parseMessageText, stripBotMentions, type LarkMention } from "./text.js";
 import {
@@ -15,6 +15,7 @@ import {
   patchCard,
   replyCard,
   replyText,
+  fetchAppOwnerOpenId,
 } from "../lark/client.js";
 import type { BotIdentity } from "../lark/client.js";
 
@@ -33,11 +34,15 @@ interface ChatRun {
   stop: () => Promise<void>;
 }
 
+const OWNER_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
+
 export class BridgeRuntime {
   private sessions: SessionMap = {};
   private runs = new Map<string, ChatRun>();
   private queues = new Map<string, IncomingMessage[]>();
   private draining = new Set<string>();
+  private ownerControls: OwnerControls = { ownerRefreshState: "unknown" };
+  private ownerTimer?: ReturnType<typeof setInterval>;
 
   constructor(
     private readonly cfg: BridgeConfig,
@@ -47,6 +52,29 @@ export class BridgeRuntime {
 
   async start(): Promise<void> {
     this.sessions = await loadSessions();
+    await this.refreshOwner();
+    this.ownerTimer = setInterval(() => {
+      void this.refreshOwner();
+    }, OWNER_REFRESH_INTERVAL_MS);
+    this.ownerTimer.unref?.();
+  }
+
+  private effectiveAccess() {
+    return withResolvedOwner(this.cfg.access, this.ownerControls);
+  }
+
+  private async refreshOwner(): Promise<void> {
+    try {
+      const ownerId = await fetchAppOwnerOpenId(this.client, this.cfg.accounts.app.id);
+      this.ownerControls = { botOwnerId: ownerId, ownerRefreshState: "ok" };
+      log.info("application owner resolved", { ownerSuffix: ownerId.slice(-6) });
+    } catch (err) {
+      this.ownerControls = {
+        botOwnerId: this.ownerControls.botOwnerId,
+        ownerRefreshState: "failed",
+      };
+      log.warn("application owner refresh failed", { error: (err as Error).message });
+    }
   }
 
   /** Return quickly; do the work in the background so Feishu is not retried after 3s. */
@@ -70,9 +98,14 @@ export class BridgeRuntime {
     const mentioned = mentionedBot(msg.mentions, this.identity.openId);
     const access = decideAccess(
       { senderOpenId: msg.senderOpenId, chatId: msg.chatId, chatType: msg.chatType, mentionedBot: mentioned },
-      this.cfg.access,
+      this.effectiveAccess(),
     );
     if (!access.allow) {
+      log.info("access denied", {
+        reason: access.reason,
+        chatType: msg.chatType,
+        senderSuffix: msg.senderOpenId ? msg.senderOpenId.slice(-6) : null,
+      });
       if (access.reason === "group-not-invited") {
         await replyText(this.client, msg.messageId, GROUP_NOT_INVITED_TEXT);
       }

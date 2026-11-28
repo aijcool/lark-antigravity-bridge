@@ -36,6 +36,19 @@ export async function fetchBotIdentity(client: Lark.Client, appId: string): Prom
   }
 }
 
+export async function fetchAppOwnerOpenId(client: Lark.Client, appId: string): Promise<string> {
+  const res = await client.application.v6.application.get({
+    params: { lang: "zh_cn", user_id_type: "open_id" },
+    path: { app_id: appId },
+  });
+  const app = res.data?.app;
+  const ownerId = app?.owner?.owner_id || app?.creator_id;
+  if (!ownerId) {
+    throw new Error("application owner missing from API response");
+  }
+  return ownerId;
+}
+
 export async function sendText(client: Lark.Client, chatId: string, text: string): Promise<string | undefined> {
   const res = await client.im.v1.message.create({
     params: { receive_id_type: "chat_id" },

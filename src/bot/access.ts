@@ -13,6 +13,22 @@ export type AccessDecision =
   | { allow: true }
   | { allow: false; reason: "silent" | "group-not-invited" };
 
+export type OwnerRefreshState = "unknown" | "ok" | "failed";
+
+export interface OwnerControls {
+  botOwnerId?: string;
+  ownerRefreshState: OwnerRefreshState;
+}
+
+/** Runtime owner from the Feishu/Lark application API. Not persisted; matches lark-channel-bridge. */
+export function withResolvedOwner(access: AccessConfig, controls: OwnerControls): AccessConfig {
+  if (!controls.botOwnerId) return access;
+  // Only "unknown" (not yet refreshed) stays excluded. A later failed refresh keeps the last known owner.
+  if (controls.ownerRefreshState === "unknown") return access;
+  if (access.owners.includes(controls.botOwnerId)) return access;
+  return { ...access, owners: [...access.owners, controls.botOwnerId] };
+}
+
 export function isPrivileged(senderOpenId: string | undefined, access: AccessConfig): boolean {
   if (!senderOpenId) return false;
   return access.owners.includes(senderOpenId) || access.admins.includes(senderOpenId);
