@@ -15,18 +15,25 @@ export interface AgyRunOptions {
   extraArgs?: string[];
   extraDirs?: string[];
   model?: string;
+  /** Terminate hung child process after N ms of zero stdout/stderr activity (0/undefined disables). */
+  idleTimeoutMs?: number;
 }
 
 export type AgyEvent =
   | { type: "init"; conversationId?: string }
   | { type: "text"; delta: string }
-  | { type: "tool"; name: string; detail?: string }
+  | { type: "tool"; name: string; detail?: string; summary?: string }
   | { type: "result"; conversationId?: string; status: string; response: string; error?: string }
   | { type: "stderr"; line: string };
 
 export interface AgyRun {
   readonly events: AsyncIterable<AgyEvent>;
   stop(): Promise<void>;
+}
+
+export interface AgyModelInfo {
+  id: string;
+  label: string;
 }
 
 interface StreamLine {
@@ -39,7 +46,13 @@ interface StreamLine {
     state?: string;
     text_delta?: string;
     tool_name?: string;
-    tool_info?: { name?: string; output?: string; error?: { message?: string } };
+    tool_info?: {
+      name?: string;
+      input?: unknown;
+      args?: unknown;
+      output?: string;
+      error?: { message?: string };
+    };
   };
   result?: {
     conversation_id?: string;
@@ -47,6 +60,29 @@ interface StreamLine {
     response?: string;
     error?: string;
   };
+}
+
+function summarizeToolInput(input: unknown): string | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const rec = input as Record<string, unknown>;
+  const candidates = [
+    rec.toolSummary,
+    rec.CommandLine,
+    rec.command,
+    rec.Path,
+    rec.file_path,
+    rec.path,
+    rec.query,
+    rec.Query,
+    rec.focus,
+  ];
+  for (const val of candidates) {
+    if (typeof val === "string" && val.trim()) {
+      const oneLine = val.replace(/\s+/g, " ").trim();
+      return oneLine.length > 72 ? `${oneLine.slice(0, 71)}…` : oneLine;
+    }
+  }
+  return undefined;
 }
 
 export function parseAgyStreamLine(line: string): AgyEvent[] {
@@ -67,7 +103,10 @@ export function parseAgyStreamLine(line: string): AgyEvent[] {
     const toolName = step.tool_name || step.tool_info?.name;
     if (step.step_type === "tool" && toolName) {
       const err = step.tool_info?.error?.message;
-      out.push({ type: "tool", name: toolName, detail: err });
+      const summary = summarizeToolInput(step.tool_info?.input ?? step.tool_info?.args);
+      const ev: Extract<AgyEvent, { type: "tool" }> = { type: "tool", name: toolName, detail: err };
+      if (summary) ev.summary = summary;
+      out.push(ev);
     }
   } else if (parsed.event === "result" && parsed.result) {
     out.push({
@@ -121,25 +160,37 @@ export function runAgy(opts: AgyRunOptions): AgyRun {
   });
 
   let stopped = false;
-  const events = iterateEvents(child);
+  const stop = async () => {
+    if (stopped) return;
+    stopped = true;
+    if (child.killed || child.exitCode !== null) return;
+    child.kill("SIGTERM");
+    const exited = await waitForExit(child, 5000);
+    if (!exited && child.exitCode === null) child.kill("SIGKILL");
+  };
+
+  const events = iterateEvents(child, {
+    idleTimeoutMs: opts.idleTimeoutMs,
+    onIdleTimeout: () => {
+      void stop();
+    },
+  });
 
   return {
     events,
-    async stop() {
-      if (stopped) return;
-      stopped = true;
-      if (child.killed || child.exitCode !== null) return;
-      child.kill("SIGTERM");
-      const exited = await waitForExit(child, 5000);
-      if (!exited && child.exitCode === null) child.kill("SIGKILL");
-    },
+    stop,
   };
 }
 
-async function* iterateEvents(child: ChildProcess): AsyncIterable<AgyEvent> {
+async function* iterateEvents(
+  child: ChildProcess,
+  opts?: { idleTimeoutMs?: number; onIdleTimeout?: () => void },
+): AsyncIterable<AgyEvent> {
   const queue: AgyEvent[] = [];
   let notify: (() => void) | null = null;
   let done = false;
+  let idleTimedOut = false;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
   const state: { spawnError?: Error } = {};
 
   const push = (ev: AgyEvent) => {
@@ -147,10 +198,32 @@ async function* iterateEvents(child: ChildProcess): AsyncIterable<AgyEvent> {
     notify?.();
   };
 
+  const resetIdleTimer = () => {
+    if (!opts?.idleTimeoutMs || opts.idleTimeoutMs <= 0) return;
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      if (done) return;
+      idleTimedOut = true;
+      const secs = Math.round((opts.idleTimeoutMs ?? 0) / 1000);
+      const mins = secs >= 60 ? `${Math.round(secs / 60)} 分钟` : `${secs} 秒`;
+      push({
+        type: "result",
+        status: "IDLE_TIMEOUT",
+        response: "",
+        error: `连续 ${mins} 无输出，已自动终止任务`,
+      });
+      opts.onIdleTimeout?.();
+    }, opts.idleTimeoutMs);
+    idleTimer.unref?.();
+  };
+
+  resetIdleTimer();
+
   let stdoutBuf = "";
   const stdout = child.stdout as Readable;
   stdout.setEncoding("utf8");
   stdout.on("data", (chunk: string) => {
+    resetIdleTimer();
     stdoutBuf += chunk;
     const lines = stdoutBuf.split("\n");
     stdoutBuf = lines.pop() ?? "";
@@ -163,6 +236,7 @@ async function* iterateEvents(child: ChildProcess): AsyncIterable<AgyEvent> {
   const stderr = child.stderr as Readable;
   stderr.setEncoding("utf8");
   stderr.on("data", (chunk: string) => {
+    resetIdleTimer();
     stderrBuf += chunk;
     const lines = stderrBuf.split("\n");
     stderrBuf = lines.pop() ?? "";
@@ -173,17 +247,19 @@ async function* iterateEvents(child: ChildProcess): AsyncIterable<AgyEvent> {
   });
 
   child.on("error", (err) => {
+    if (idleTimer) clearTimeout(idleTimer);
     state.spawnError = err;
     done = true;
     notify?.();
   });
 
   child.on("close", (code) => {
+    if (idleTimer) clearTimeout(idleTimer);
     if (stdoutBuf.trim()) {
       for (const ev of parseAgyStreamLine(stdoutBuf)) queue.push(ev);
     }
     if (stderrBuf.trim()) queue.push({ type: "stderr", line: stderrBuf.trim() });
-    if (code && code !== 0 && !queue.some((e) => e.type === "result")) {
+    if (!idleTimedOut && code && code !== 0 && !queue.some((e) => e.type === "result")) {
       queue.push({
         type: "result",
         status: "ERROR",
@@ -211,6 +287,70 @@ async function* iterateEvents(child: ChildProcess): AsyncIterable<AgyEvent> {
     });
     notify = null;
   }
+}
+
+export function parseAgyModelsOutput(raw: string): AgyModelInfo[] {
+  const out: AgyModelInfo[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^fetching available models/i.test(trimmed)) continue;
+    const tabIdx = trimmed.indexOf("\t");
+    if (tabIdx > 0) {
+      const id = trimmed.slice(0, tabIdx).trim();
+      const label = trimmed.slice(tabIdx + 1).trim();
+      if (id && !/\s/.test(id)) {
+        out.push({ id, label: label || id });
+      }
+      continue;
+    }
+    const parts = trimmed.split(/\s{2,}/);
+    if (parts.length >= 2 && !/\s/.test(parts[0])) {
+      out.push({ id: parts[0], label: parts.slice(1).join(" ") });
+    }
+  }
+  return out;
+}
+
+export function listAgyModels(binConfigured: string, timeoutMs = 15_000): Promise<AgyModelInfo[]> {
+  const bin = resolveAgyBin(binConfigured);
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, ["models"], {
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGTERM");
+      reject(new Error(`agy models timed out after ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.stdout.on("data", (c: Buffer) => stdout.push(c));
+    child.stderr.on("data", (c: Buffer) => stderr.push(c));
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const out = Buffer.concat(stdout).toString("utf8");
+      const models = parseAgyModelsOutput(out);
+      if (code !== 0 && models.length === 0) {
+        const errText = Buffer.concat(stderr).toString("utf8").trim() || `exit ${code}`;
+        reject(new Error(errText));
+        return;
+      }
+      resolve(models);
+    });
+  });
 }
 
 function agyBinName(spawnfile: string): string {

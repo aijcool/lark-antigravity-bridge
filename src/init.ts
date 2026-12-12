@@ -1,8 +1,19 @@
 import { existsSync } from "node:fs";
-import { configFromLarkChannel, readLarkChannelProfile, saveConfig, tryLoadConfig, type BridgeConfig } from "./config.js";
+import {
+  configFromLarkChannel,
+  DEFAULT_CONFIG,
+  readLarkChannelProfile,
+  saveConfig,
+  tryLoadConfig,
+  type BridgeConfig,
+} from "./config.js";
 import { configPath } from "./paths.js";
 
-export async function initFromLarkChannel(opts: { profile?: string; force?: boolean }): Promise<BridgeConfig> {
+export async function initFromLarkChannel(opts: {
+  profile?: string;
+  force?: boolean;
+  autoUpdate?: boolean;
+}): Promise<BridgeConfig> {
   const existing = await tryLoadConfig();
   if (existing && !opts.force) {
     throw new Error(`Config already exists at ${configPath()}. Pass --force to overwrite (secrets are not stored in this file).`);
@@ -11,6 +22,9 @@ export async function initFromLarkChannel(opts: { profile?: string; force?: bool
   const cfg = configFromLarkChannel(slice);
   if (!existsSync(cfg.workspaces.default)) {
     cfg.workspaces.default = process.cwd();
+  }
+  if (opts.autoUpdate !== undefined) {
+    cfg.autoUpdate.apply = opts.autoUpdate;
   }
   await saveConfig(cfg);
   return cfg;
@@ -21,13 +35,14 @@ export async function initFromFlags(opts: {
   tenant?: "feishu" | "lark";
   workspace?: string;
   force?: boolean;
+  autoUpdate?: boolean;
 }): Promise<BridgeConfig> {
   const existing = await tryLoadConfig();
   if (existing && !opts.force) {
     throw new Error(`Config already exists at ${configPath()}. Pass --force to overwrite.`);
   }
   const cfg: BridgeConfig = {
-    schemaVersion: 1,
+    ...DEFAULT_CONFIG,
     tenant: opts.tenant ?? "feishu",
     accounts: {
       app: {
@@ -35,18 +50,9 @@ export async function initFromFlags(opts: {
         secretSource: { type: "env" },
       },
     },
-    agy: {
-      bin: "agy",
-      mode: "auto",
-      dangerouslySkipPermissions: true,
-      extraArgs: [],
-    },
-    access: {
-      owners: [],
-      allowedUsers: [],
-      allowedChats: [],
-      admins: [],
-      requireMentionInGroup: true,
+    autoUpdate: {
+      ...DEFAULT_CONFIG.autoUpdate,
+      ...(opts.autoUpdate !== undefined ? { apply: opts.autoUpdate } : {}),
     },
     workspaces: {
       default: opts.workspace || process.cwd(),

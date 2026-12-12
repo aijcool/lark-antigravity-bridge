@@ -1,5 +1,19 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const PACKAGE_NAME = "lark-antigravity-bridge";
+export const GITHUB_REPO = "aijcool/lark-antigravity-bridge";
+
+export function packageRootDir(): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [join(here, ".."), join(here, "..", "..")];
+  for (const dir of candidates) {
+    if (existsSync(join(dir, "package.json"))) return dir;
+  }
+  return candidates[0];
+}
 
 export function homeDir(): string {
   return process.env.LARK_ANTIGRAVITY_HOME?.trim() || join(homedir(), ".lark-antigravity");
@@ -19,6 +33,14 @@ export function logsDir(): string {
 
 export function mediaDir(): string {
   return join(homeDir(), "media");
+}
+
+export function runtimeDir(): string {
+  return join(homeDir(), "runtime");
+}
+
+export function antigravitySkillDir(): string {
+  return join(homedir(), ".gemini", "config", "skills", "lark-antigravity-bridge");
 }
 
 export function defaultDaemonLogPaths(): { stdout: string; stderr: string } {

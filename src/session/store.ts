@@ -1,10 +1,13 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import type { AgyMode } from "../config.js";
 import { sessionsPath } from "../paths.js";
 
 export interface SessionState {
   conversationId?: string;
   cwd: string;
+  model?: string;
+  mode?: AgyMode;
   updatedAt: string;
 }
 

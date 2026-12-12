@@ -196,29 +196,59 @@ export function postMentionedBot(content: string, botOpenId?: string): boolean {
 }
 
 export function buildPromptWithAttachments(text: string, attachments: DownloadedAttachmentRef[]): string {
-  if (attachments.length === 0) return text;
-  const items = attachments.map((att) => {
+  return buildPromptWithContext({ text, attachments });
+}
+
+export function buildPromptWithContext(opts: {
+  text: string;
+  quotedText?: string | null;
+  attachments: DownloadedAttachmentRef[];
+}): string {
+  const sections: string[] = [];
+  if (opts.quotedText && opts.quotedText.trim()) {
+    const quotedLines = opts.quotedText
+      .trim()
+      .split("\n")
+      .map((l) => `> ${l}`)
+      .join("\n");
+    sections.push(`[用户引用了以下消息]\n${quotedLines}`);
+  }
+
+  const trimmed = opts.text.trim();
+  const items = opts.attachments.map((att) => {
     if (att.kind === "image") {
       return `- 图片：\`${att.path}\``;
     }
     const label = att.fileName ? `文件（${att.fileName}）` : "文件";
     return `- ${label}：\`${att.path}\``;
   });
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return [
-      "用户在飞书发送了以下附件，已下载到本地：",
-      ...items,
-      "",
-      "请先使用 read_file 查看上述图片或文件内容，再根据内容回复用户。",
-    ].join("\n");
+
+  if (items.length === 0) {
+    if (trimmed) sections.push(trimmed);
+    return sections.join("\n\n");
   }
-  return [
-    trimmed,
-    "",
-    "[飞书附件（已下载到本地，请先用 read_file 查看）]",
-    ...items,
-  ].join("\n");
+
+  if (!trimmed) {
+    sections.push(
+      [
+        "用户在飞书发送了以下附件，已下载到本地：",
+        ...items,
+        "",
+        "请先使用 read_file 查看上述图片或文件内容，再根据内容回复用户。",
+      ].join("\n"),
+    );
+  } else {
+    sections.push(
+      [
+        trimmed,
+        "",
+        "[飞书附件（已下载到本地，请先用 read_file 查看）]",
+        ...items,
+      ].join("\n"),
+    );
+  }
+
+  return sections.join("\n\n");
 }
 
 export function stripBotMentions(text: string, mentions: LarkMention[] | undefined, botOpenId?: string): string {
@@ -241,20 +271,50 @@ export function mentionedBot(mentions: LarkMention[] | undefined, botOpenId?: st
 }
 
 export function formatStatus(info: {
+  version?: string;
+  latestVersion?: string | null;
+  hasUpdate?: boolean;
+  autoUpdateApply?: boolean;
   botName?: string;
   appId: string;
   tenant: string;
   agyBin: string;
   cwd: string;
   conversationId?: string;
+  model?: string;
+  defaultModel?: string;
+  mode?: string;
+  defaultMode?: string;
   running: boolean;
 }): string {
+  const versionLine = info.version
+    ? info.hasUpdate && info.latestVersion
+      ? `\`v${info.version}\`（可升级至 \`v${info.latestVersion}\`，发送 \`/update\` 或运行 \`npx lark-antigravity-bridge@latest update\`）`
+      : `\`v${info.version}\`（已是最新）`
+    : undefined;
+
+  const activeModel = info.model
+    ? `\`${info.model}\`（会话覆盖）`
+    : info.defaultModel
+      ? `\`${info.defaultModel}\`（全局默认）`
+      : "（跟随 agy 默认）";
+
+  const activeMode = info.mode
+    ? `\`${info.mode}\`（会话覆盖）`
+    : `\`${info.defaultMode || "auto"}\`（全局默认）`;
+
   const lines = [
     "**lark-antigravity-bridge** 状态",
     "",
+    ...(versionLine ? [`- 版本：${versionLine}`] : []),
+    ...(info.autoUpdateApply !== undefined
+      ? [`- 自动更新：${info.autoUpdateApply ? "开启（空闲时自动升级并重启）" : "仅检测提醒（可用 `/update` 手动触发）"}`]
+      : []),
     `- 机器人：${info.botName || "(unknown)"}`,
     `- 应用：\`${info.appId}\`（${info.tenant}）`,
     `- Antigravity CLI：\`${info.agyBin}\``,
+    `- 模型：${activeModel}`,
+    `- 执行模式：${activeMode}`,
     `- 工作目录：\`${info.cwd}\``,
     `- 会话：${info.conversationId ? `\`${info.conversationId}\`` : "（新会话）"}`,
     `- 当前任务：${info.running ? "进行中" : "空闲"}`,
@@ -266,20 +326,21 @@ export const HELP_TEXT = `**lark-antigravity-bridge** 把飞书消息交给本�
 
 **对话**
 - 私聊直接发消息；群里默认需要 @机器人
-- 支持文本、图片、图文混排与文件附件（自动下载到本地供 Antigravity 读取）
-- 同一会话会用 \`agy --conversation\` 续上上下文
+- 支持文本、图片、图文混排、文件附件与「引用回复」历史消息上下文
+- 同一会话会用 \`agy --conversation\` 续上上下文；超长回复自动分片续发
 
 **命令**
 - \`/help\` 本帮助
 - \`/new\` 或 \`/reset\` 清空当前会话
 - \`/cd <路径>\` 切换工作目录并开新会话
-- \`/ws list\` 列出已保存工作区
-- \`/ws save <name>\` 把当前目录存成命名工作区
-- \`/ws use <name>\` 切换到命名工作区
-- \`/ws remove <name>\` 删除命名工作区
-- \`/status\` 查看当前配置与会话
-- \`/stop\` 停止当前正在跑的任务
+- \`/ws list | save <name> | use <name> | remove <name>\` 管理命名工作区
+- \`/model\` 查看可用模型列表与当前模型
+- \`/model <id>\` 切换当前会话模型（\`/model reset\` 恢复默认）
+- \`/mode [auto | accept-edits | plan | reset]\` 查看或切换当前会话执行模式
+- \`/status\` 查看当前版本、配置与会话状态
+- \`/stop\` 停止当前正在运行的任务
+- \`/update\` 检测并后台升级桥接服务（仅管理员/应用所有者）
 - \`/invite group\` 允许当前群使用（仅管理员）
 
-灵感来自 [lark-coding-agent-bridge](https://github.com/zarazhangrui/lark-coding-agent-bridge)，本项目面向 Antigravity，而不是 Claude Code / Codex。
+灵感来自 [lark-coding-agent-bridge](https://github.com/zarazhangrui/lark-coding-agent-bridge)，本项目面向 Antigravity。
 `;

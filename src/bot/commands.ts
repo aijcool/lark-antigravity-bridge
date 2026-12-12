@@ -1,3 +1,5 @@
+import type { AgyMode } from "../config.js";
+
 export type SlashCommand =
   | { kind: "help" }
   | { kind: "status" }
@@ -8,8 +10,17 @@ export type SlashCommand =
   | { kind: "ws-save"; name: string }
   | { kind: "ws-use"; name: string }
   | { kind: "ws-remove"; name: string }
+  | { kind: "model-list" }
+  | { kind: "model-set"; model: string }
+  | { kind: "model-reset" }
+  | { kind: "mode-show" }
+  | { kind: "mode-set"; mode: AgyMode | "default" }
+  | { kind: "mode-invalid"; raw: string }
+  | { kind: "update" }
   | { kind: "invite-group" }
   | { kind: "unknown"; raw: string };
+
+const VALID_MODES = new Set<string>(["auto", "accept-edits", "plan"]);
 
 export function parseSlashCommand(text: string): SlashCommand | null {
   const trimmed = text.trim();
@@ -39,6 +50,30 @@ export function parseSlashCommand(text: string): SlashCommand | null {
       if ((sub === "remove" || sub === "rm" || sub === "delete") && name) return { kind: "ws-remove", name };
       return { kind: "unknown", raw: trimmed };
     }
+    case "/models":
+      return { kind: "model-list" };
+    case "/model": {
+      if (!rest || rest.toLowerCase() === "list") return { kind: "model-list" };
+      const lower = rest.toLowerCase();
+      if (lower === "reset" || lower === "default" || lower === "clear") {
+        return { kind: "model-reset" };
+      }
+      if (/\s/.test(rest)) return { kind: "unknown", raw: trimmed };
+      return { kind: "model-set", model: rest };
+    }
+    case "/mode": {
+      if (!rest || rest.toLowerCase() === "show") return { kind: "mode-show" };
+      const lower = rest.toLowerCase();
+      if (lower === "reset" || lower === "default") {
+        return { kind: "mode-set", mode: "default" };
+      }
+      if (VALID_MODES.has(lower)) {
+        return { kind: "mode-set", mode: lower as AgyMode };
+      }
+      return { kind: "mode-invalid", raw: rest };
+    }
+    case "/update":
+      return { kind: "update" };
     case "/invite":
       if ((parts[1] || "").toLowerCase() === "group") return { kind: "invite-group" };
       return { kind: "unknown", raw: trimmed };

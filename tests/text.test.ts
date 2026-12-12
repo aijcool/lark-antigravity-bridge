@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildPromptWithAttachments,
+  buildPromptWithContext,
   mentionedBot,
   parseIncomingContent,
   parseMessageText,
@@ -101,5 +102,14 @@ describe("message text", () => {
     assert.match(mixed, /^这是啥报错/);
     assert.match(mixed, /\/tmp\/media\/a\.png/);
     assert.match(mixed, /log\.txt/);
+
+    const quoted = buildPromptWithContext({
+      text: "为什么这里会报 400？",
+      quotedText: "claude-sonnet-5-5-cc 返回 400\n不支持 web_search",
+      attachments: [],
+    });
+    assert.match(quoted, /\[用户引用了以下消息\]/);
+    assert.match(quoted, /> claude-sonnet-5-5-cc 返回 400/);
+    assert.match(quoted, /为什么这里会报 400？$/);
   });
 });

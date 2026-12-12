@@ -20,6 +20,15 @@ export interface SecretSource {
   args?: string[];
 }
 
+export interface AutoUpdateConfig {
+  /** Periodically check npm/GitHub for a newer release (default true). */
+  check: boolean;
+  /** Automatically download & hot-restart into ~/.lark-antigravity/runtime when idle (default false). */
+  apply: boolean;
+  /** Check interval in hours (default 12). */
+  intervalHours: number;
+}
+
 export interface BridgeConfig {
   schemaVersion: 1;
   tenant: Tenant;
@@ -35,7 +44,10 @@ export interface BridgeConfig {
     dangerouslySkipPermissions: boolean;
     extraArgs: string[];
     model?: string;
+    /** Kill hung agy runs after N seconds of zero stdout/stderr activity (default 900 = 15m; 0 disables). */
+    idleTimeoutSec: number;
   };
+  autoUpdate: AutoUpdateConfig;
   access: AccessConfig;
   workspaces: {
     default: string;
@@ -57,6 +69,12 @@ export const DEFAULT_CONFIG: BridgeConfig = {
     mode: "auto",
     dangerouslySkipPermissions: true,
     extraArgs: [],
+    idleTimeoutSec: 900,
+  },
+  autoUpdate: {
+    check: true,
+    apply: false,
+    intervalHours: 12,
   },
   access: {
     owners: [],
@@ -94,6 +112,18 @@ export async function saveConfig(cfg: BridgeConfig, path = configPath()): Promis
 }
 
 function mergeConfig(base: BridgeConfig, partial: Partial<BridgeConfig>): BridgeConfig {
+  const rawIdle = partial.agy?.idleTimeoutSec;
+  const idleTimeoutSec =
+    typeof rawIdle === "number" && Number.isFinite(rawIdle) && rawIdle >= 0
+      ? rawIdle
+      : base.agy.idleTimeoutSec;
+
+  const rawInterval = partial.autoUpdate?.intervalHours;
+  const intervalHours =
+    typeof rawInterval === "number" && Number.isFinite(rawInterval) && rawInterval >= 1
+      ? rawInterval
+      : base.autoUpdate.intervalHours;
+
   return {
     schemaVersion: 1,
     tenant: partial.tenant === "lark" ? "lark" : "feishu",
@@ -114,6 +144,12 @@ function mergeConfig(base: BridgeConfig, partial: Partial<BridgeConfig>): Bridge
       dangerouslySkipPermissions: partial.agy?.dangerouslySkipPermissions ?? base.agy.dangerouslySkipPermissions,
       extraArgs: partial.agy?.extraArgs ?? base.agy.extraArgs,
       model: partial.agy?.model ?? base.agy.model,
+      idleTimeoutSec,
+    },
+    autoUpdate: {
+      check: partial.autoUpdate?.check ?? base.autoUpdate.check,
+      apply: partial.autoUpdate?.apply ?? base.autoUpdate.apply,
+      intervalHours,
     },
     access: {
       owners: partial.access?.owners ?? base.access.owners,
