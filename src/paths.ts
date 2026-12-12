@@ -17,6 +17,10 @@ export function logsDir(): string {
   return join(homeDir(), "logs");
 }
 
+export function mediaDir(): string {
+  return join(homeDir(), "media");
+}
+
 export function defaultDaemonLogPaths(): { stdout: string; stderr: string } {
   return {
     stdout: join(logsDir(), "daemon-stdout.log"),

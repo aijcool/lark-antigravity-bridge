@@ -13,6 +13,7 @@ export interface AgyRunOptions {
   mode: AgyMode;
   dangerouslySkipPermissions: boolean;
   extraArgs?: string[];
+  extraDirs?: string[];
   model?: string;
 }
 
@@ -100,7 +101,12 @@ export function buildAgyArgs(opts: AgyRunOptions): string[] {
   if (opts.mode) args.push("--mode", opts.mode);
   if (opts.dangerouslySkipPermissions) args.push("--dangerously-skip-permissions");
   if (opts.model) args.push("--model", opts.model);
-  if (opts.cwd) args.push("--add-dir", opts.cwd);
+  const dirs = new Set<string>();
+  if (opts.cwd) dirs.add(opts.cwd);
+  for (const dir of opts.extraDirs ?? []) {
+    if (dir) dirs.add(dir);
+  }
+  for (const dir of dirs) args.push("--add-dir", dir);
   if (opts.extraArgs?.length) args.push(...opts.extraArgs);
   return args;
 }

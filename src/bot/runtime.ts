@@ -9,7 +9,19 @@ import { resolveAgyBin, runAgy, type AgyRun } from "../agent/agy.js";
 import { loadSessions, saveSessions, sessionKey, type SessionMap, type SessionState } from "../session/store.js";
 import { decideAccess, GROUP_NOT_INVITED_TEXT, isPrivileged, withResolvedOwner, type ChatType, type OwnerControls } from "./access.js";
 import { parseSlashCommand } from "./commands.js";
-import { formatStatus, HELP_TEXT, mentionedBot, parseMessageText, stripBotMentions, type LarkMention } from "./text.js";
+import {
+  buildPromptWithAttachments,
+  formatStatus,
+  HELP_TEXT,
+  mentionedBot,
+  parseIncomingContent,
+  postMentionedBot,
+  stripBotMentions,
+  type DownloadedAttachmentRef,
+  type LarkMention,
+} from "./text.js";
+import { downloadMessageAttachment, formatResourceDownloadError } from "../lark/media.js";
+import { mediaDir } from "../paths.js";
 import {
   markdownCard,
   patchCard,
@@ -87,15 +99,10 @@ export class BridgeRuntime {
   }
 
   private async enqueue(msg: IncomingMessage): Promise<void> {
-    if (msg.messageType && msg.messageType !== "text") {
-      await replyText(this.client, msg.messageId, "目前只处理文本消息。请发送文字，或先用 /help 查看用法。");
-      return;
-    }
-
     const key = sessionKey(msg.chatId, msg.threadId);
-    const rawText = parseMessageText(msg.content);
-    const text = stripBotMentions(rawText, msg.mentions, this.identity.openId);
-    const mentioned = mentionedBot(msg.mentions, this.identity.openId);
+    const mentioned =
+      mentionedBot(msg.mentions, this.identity.openId) ||
+      (msg.messageType === "post" && postMentionedBot(msg.content, this.identity.openId));
     const access = decideAccess(
       { senderOpenId: msg.senderOpenId, chatId: msg.chatId, chatType: msg.chatType, mentionedBot: mentioned },
       this.effectiveAccess(),
@@ -112,7 +119,18 @@ export class BridgeRuntime {
       return;
     }
 
-    const cmd = parseSlashCommand(text);
+    const parsed = parseIncomingContent(msg.messageType, msg.content);
+    if (!parsed.supported) {
+      await replyText(
+        this.client,
+        msg.messageId,
+        `目前支持文本、图片、图文混排与文件消息，暂不支持 ${msg.messageType} 类型。可发送文字/图片，或用 /help 查看用法。`,
+      );
+      return;
+    }
+
+    const text = stripBotMentions(parsed.text, msg.mentions, this.identity.openId);
+    const cmd = parsed.attachments.length === 0 ? parseSlashCommand(text) : null;
     if (cmd?.kind === "stop") {
       const run = this.runs.get(key);
       if (!run) {
@@ -149,19 +167,41 @@ export class BridgeRuntime {
   }
 
   private async process(key: string, msg: IncomingMessage): Promise<void> {
-    const rawText = parseMessageText(msg.content);
-    const text = stripBotMentions(rawText, msg.mentions, this.identity.openId);
-    const cmd = parseSlashCommand(text);
+    const parsed = parseIncomingContent(msg.messageType, msg.content);
+    const text = stripBotMentions(parsed.text, msg.mentions, this.identity.openId);
+    const cmd = parsed.attachments.length === 0 ? parseSlashCommand(text) : null;
     try {
       if (cmd) {
         await this.handleCommand(key, msg, cmd);
         return;
       }
-      if (!text) {
-        await replyText(this.client, msg.messageId, "没读到文本内容。可以直接发任务，或发送 /help。");
+      if (!text && parsed.attachments.length === 0) {
+        await replyText(this.client, msg.messageId, "没读到文本或附件内容。可以直接发文字/图片，或发送 /help。");
         return;
       }
-      await this.runPrompt(key, msg, text);
+
+      const downloaded: DownloadedAttachmentRef[] = [];
+      for (let i = 0; i < parsed.attachments.length; i += 1) {
+        const ref = parsed.attachments[i];
+        try {
+          const item = await downloadMessageAttachment(this.client, msg.messageId, ref, { index: i });
+          downloaded.push(item);
+        } catch (err) {
+          const detail = formatResourceDownloadError(err);
+          log.error("attachment download failed", {
+            messageId: msg.messageId,
+            kind: ref.kind,
+            err: detail,
+          });
+          await replyText(this.client, msg.messageId, `下载飞书附件失败：${detail}`);
+          return;
+        }
+      }
+
+      const prompt = buildPromptWithAttachments(text, downloaded);
+      const mediaRoot = mediaDir();
+      const extraDirs = downloaded.length > 0 || existsSync(mediaRoot) ? [mediaRoot] : undefined;
+      await this.runPrompt(key, msg, prompt, extraDirs);
     } catch (err) {
       log.error("process failed", { err: (err as Error).message, chatId: msg.chatId });
       try {
@@ -280,7 +320,12 @@ export class BridgeRuntime {
     }
   }
 
-  private async runPrompt(key: string, msg: IncomingMessage, prompt: string): Promise<void> {
+  private async runPrompt(
+    key: string,
+    msg: IncomingMessage,
+    prompt: string,
+    extraDirs?: string[],
+  ): Promise<void> {
     const session = this.ensureSession(key);
     const cardId = await replyCard(
       this.client,
@@ -301,6 +346,7 @@ export class BridgeRuntime {
       mode: this.cfg.agy.mode,
       dangerouslySkipPermissions: this.cfg.agy.dangerouslySkipPermissions,
       extraArgs: this.cfg.agy.extraArgs,
+      extraDirs,
       model: this.cfg.agy.model,
     });
 

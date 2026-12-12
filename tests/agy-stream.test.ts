@@ -67,4 +67,28 @@ describe("buildAgyArgs", () => {
       "/tmp/proj",
     ]);
   });
+
+  it("deduplicates and appends extraDirs via --add-dir", () => {
+    const args = buildAgyArgs({
+      bin: "agy",
+      prompt: "check image",
+      cwd: "/tmp/proj",
+      mode: "auto",
+      dangerouslySkipPermissions: true,
+      extraDirs: ["/tmp/proj", "/tmp/media"],
+    });
+    assert.deepEqual(args, [
+      "-p",
+      "check image",
+      "--output-format",
+      "stream-json",
+      "--mode",
+      "auto",
+      "--dangerously-skip-permissions",
+      "--add-dir",
+      "/tmp/proj",
+      "--add-dir",
+      "/tmp/media",
+    ]);
+  });
 });
